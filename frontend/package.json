@@ -1,0 +1,17 @@
+{
+  "name": "transitops-frontend",
+  "version": "1.0.0",
+  "private": true,
+  "description": "React/Vite frontend for the TransitOps command center.",
+  "scripts": {
+    "build": "vite build",
+    "dev": "vite --host 0.0.0.0 --port 8005",
+    "preview": "vite preview --host 0.0.0.0 --port 8005"
+  },
+  "dependencies": {
+    "@vitejs/plugin-react": "^4.3.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "vite": "^5.4.2"
+  }
+}
