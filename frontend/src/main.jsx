@@ -8,13 +8,23 @@ const today = () => new Date().toISOString().slice(0, 10);
 const navItems = [
   ["dashboard", "Mission Control"],
   ["fleet", "Fleet"],
+  ["tracking", "Live Map"],
   ["drivers", "Drivers"],
+  ["support", "Driver Support"],
   ["trips", "Trips"],
   ["maintenance", "Maintenance"],
   ["finance", "Fuel & Expenses"],
   ["analytics", "Analytics"],
   ["settings", "Settings"]
 ];
+
+const searchableViews = {
+  fleet: "Search vehicle number, model, tracker...",
+  tracking: "Enter vehicle number...",
+  drivers: "Search driver, license, status...",
+  support: "Search issue, driver, vehicle...",
+  trips: "Search trip, route, vehicle..."
+};
 
 let authToken = "";
 
@@ -44,6 +54,21 @@ const api = {
     if (!response.ok) throw new Error(data?.error || "Request failed");
     return data;
   },
+  async raw(path, options = {}) {
+    const headers = {
+      ...(authToken ? { authorization: `Bearer ${authToken}` } : {}),
+      ...(options.headers || {})
+    };
+    const response = await fetch(`${API_BASE_URL}${path}`, {
+      headers,
+      ...options
+    });
+    if (!response.ok) {
+      const text = await response.text();
+      throw new Error(text || "Request failed");
+    }
+    return response;
+  },
   get(path) {
     return this.request(path);
   },
@@ -64,6 +89,24 @@ function money(value) {
 
 function statusClass(value) {
   return String(value || "").toLowerCase().replaceAll(" ", "-");
+}
+
+function normalizeVehicleNumber(value) {
+  return String(value || "").replace(/[\s-]/g, "").toUpperCase();
+}
+
+function formatPing(value) {
+  if (!value) return "No ping";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  const minutes = Math.max(0, Math.round((Date.now() - date.getTime()) / 60000));
+  if (minutes < 1) return "Just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  return date.toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+}
+
+function locationFor(vehicle) {
+  return vehicle?.location || { x: 50, y: 50, lat: 0, lng: 0, speedKph: 0, heading: "No telemetry", trail: [] };
 }
 
 function Status({ value }) {
@@ -108,7 +151,7 @@ function App() {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [toast, setToast] = useState("");
-  const [notice, setNotice] = useState("");
+  const [errorNotice, setErrorNotice] = useState("");
   const [modal, setModal] = useState(null);
 
   function logout() {
@@ -122,9 +165,9 @@ function App() {
     try {
       const next = await api.get("/api/bootstrap");
       setData(next);
-      setNotice(`MongoDB Atlas is active. All operational records are being read from and written to ${next.meta.database}.`);
+      setErrorNotice("");
     } catch (error) {
-      setNotice(`API unavailable: ${error.message}`);
+      setErrorNotice(`API unavailable: ${error.message}`);
     } finally {
       setLoading(false);
     }
@@ -152,17 +195,23 @@ function App() {
   }
 
   const title = navItems.find(([id]) => id === view)?.[1] || "Dashboard";
+  const searchPlaceholder = searchableViews[view];
 
   if (!user) return <Login onLogin={setUser} />;
 
   return (
-    <section className="app-view">
+    <section className={`app-view view-${view}`}>
       <aside className="sidebar">
         <div className="side-brand">
-          <div className="brand-cube small" aria-hidden="true"></div>
+          <div className="brand-sigil mini" aria-hidden="true">
+            <span>TO</span>
+            <i></i>
+            <b></b>
+          </div>
           <div>
-            <strong>TransitOps</strong>
-            <span>Atlas Operations Mesh</span>
+            <em>TransitOps</em>
+            <strong>Command Deck</strong>
+            <span>Fleet intelligence</span>
           </div>
         </div>
         <nav className="side-nav" aria-label="Main navigation">
@@ -172,11 +221,11 @@ function App() {
             </button>
           ))}
         </nav>
-        <div className="db-status">
+        <div className="pulse-status">
           <span className={`status-dot ${data ? "online" : ""}`}></span>
           <div>
-            <strong>MongoDB Atlas</strong>
-            <span>{data?.meta.database || "Waiting for API"}</span>
+            <strong>Command Pulse</strong>
+            <span>{data ? "Live operations" : "Waiting for API"}</span>
           </div>
         </div>
       </aside>
@@ -188,12 +237,14 @@ function App() {
             <h2 id="pageTitle">{title}</h2>
           </div>
           <div className="top-actions">
-            <input value={query} onChange={(event) => setQuery(event.target.value)} type="search" placeholder="Search fleet, trips, drivers..." />
+            {searchPlaceholder && (
+              <input value={query} onChange={(event) => setQuery(event.target.value)} type="search" placeholder={searchPlaceholder} />
+            )}
             <button className="ghost-action" type="button" onClick={loadData}>{loading ? "Syncing" : "Refresh"}</button>
-            <button className="user-pill" type="button" onClick={logout} title="Sign out">{user.name.split(" ").map((part) => part[0]).join("").slice(0, 2)}</button>
+            <button className="ghost-action signout-action" type="button" onClick={logout}>Sign out</button>
           </div>
         </header>
-        {notice && <section className="notice">{notice}</section>}
+        {errorNotice && <section className="notice">{errorNotice}</section>}
         <section className="view-root">
           {data ? <ViewRouter view={view} data={data} query={query} mutate={mutate} openModal={setModal} /> : <div className="empty-state">Loading command center...</div>}
         </section>
@@ -227,25 +278,45 @@ function Login({ onLogin }) {
 
   return (
     <section className="login-view">
-      <div className="signal-rail" aria-hidden="true">
-        <div className="signal-card">
-          <span className="pulse-dot"></span>
-          <strong>Atlas Ops Mesh</strong>
-          <p>A live transport ledger where dispatch, compliance, vehicle lifecycle, maintenance, and finance move as one system.</p>
+      <div className="login-stage" aria-hidden="true">
+        <div className="stage-copy">
+          <strong>See every vehicle before the route changes.</strong>
+          <p>3D dispatch view with tracker pings, route pressure, service alerts, and fleet readiness signals.</p>
         </div>
-        <div className="route-map"><span></span><span></span><span></span><span></span></div>
+        <div className="fleet-scene">
+          <article className="fleet-photo photo-main" style={{ "--photo": "url('https://images.unsplash.com/photo-1601584115197-04ecc0da31d7?auto=format&fit=crop&w=1200&q=80')" }}>
+            <span>Highway Fleet</span>
+          </article>
+          <article className="fleet-photo photo-side" style={{ "--photo": "url('https://images.unsplash.com/photo-1586528116311-ad8dd3c8310d?auto=format&fit=crop&w=900&q=80')" }}>
+            <span>Loading Bay</span>
+          </article>
+          <article className="fleet-photo photo-low" style={{ "--photo": "url('https://images.unsplash.com/photo-1544620347-c4fd4a3d5957?auto=format&fit=crop&w=900&q=80')" }}>
+            <span>Urban Route</span>
+          </article>
+          <svg className="route-scan" viewBox="0 0 620 360" aria-hidden="true">
+            <path d="M40 292 C126 206, 208 230, 286 146 S452 62, 574 106" />
+            <path d="M68 318 C160 276, 252 306, 356 226 S486 176, 594 206" />
+          </svg>
+          <div className="scene-metric metric-one"><span>ETA Risk</span><strong>04</strong></div>
+          <div className="scene-metric metric-two"><span>Moving</span><strong>18</strong></div>
+        </div>
       </div>
       <form className="login-panel" onSubmit={submit}>
-        <div className="brand-row">
-          <div className="brand-cube" aria-hidden="true"></div>
-          <div>
-            <h1>TransitOps</h1>
-            <p>Smart Transport Operations Platform</p>
+        <div className="login-brand">
+          <div className="brand-sigil" aria-hidden="true">
+            <span>TO</span>
+            <i></i>
+            <b></b>
+          </div>
+          <div className="brand-title">
+            <span>TransitOps</span>
+            <h1>Command Deck</h1>
+            <p>Fleet intelligence workspace</p>
           </div>
         </div>
         <div className="login-copy">
-          <h2>Transport mission control</h2>
-          <p>Coordinate every vehicle, driver, route, service bay, and cost signal from a persistent MongoDB Atlas backbone.</p>
+          <h2>Access the control room</h2>
+          <p>Coordinate tracking, dispatch, driver readiness, maintenance, and cost decisions from one live workspace.</p>
         </div>
         <label>Email
           <input type="email" value={form.email} onChange={(event) => update("email", event.target.value)} placeholder="admin@example.com" required />
@@ -263,7 +334,6 @@ function Login({ onLogin }) {
         </label>
         <button className="primary-action" type="submit">Enter Workspace</button>
         <p className="form-message">{message}</p>
-        <div className="role-chips"><span>Fleet</span><span>Dispatch</span><span>Safety</span><span>Finance</span></div>
       </form>
     </section>
   );
@@ -273,7 +343,9 @@ function ViewRouter(props) {
   const views = {
     dashboard: Dashboard,
     fleet: Fleet,
+    tracking: Tracking,
     drivers: Drivers,
+    support: SupportDesk,
     trips: Trips,
     maintenance: Maintenance,
     finance: Finance,
@@ -290,19 +362,186 @@ function filterRows(rows, query, fields) {
   return rows.filter((row) => fields.some((field) => String(row[field] || "").toLowerCase().includes(search)));
 }
 
+function Tracking({ data, query, mutate }) {
+  const trackedVehicles = data.vehicles.filter((vehicle) => vehicle.location);
+  const [vehicleNumber, setVehicleNumber] = useState(trackedVehicles[0]?.reg || "");
+
+  useEffect(() => {
+    if (query.trim()) setVehicleNumber(query);
+  }, [query]);
+
+  const search = normalizeVehicleNumber(vehicleNumber);
+  const visibleVehicles = trackedVehicles.filter((vehicle) => {
+    if (!search) return true;
+    return normalizeVehicleNumber(vehicle.reg).includes(search)
+      || normalizeVehicleNumber(vehicle.model).includes(search)
+      || normalizeVehicleNumber(vehicle.trackerId).includes(search);
+  });
+  const selected = search ? visibleVehicles[0] || null : trackedVehicles[0] || null;
+  const mapVehicles = search ? visibleVehicles : trackedVehicles;
+  const selectedLocation = locationFor(selected);
+  const selectedTrailPoints = selected
+    ? (selectedLocation.trail || []).map((point) => `${point.x},${point.y}`).join(" ")
+    : "";
+  const moving = trackedVehicles.filter((vehicle) => Number(locationFor(vehicle).speedKph) > 0).length;
+  const stale = trackedVehicles.filter((vehicle) => {
+    const time = new Date(locationFor(vehicle).updatedAt).getTime();
+    return Number.isFinite(time) && Date.now() - time > 30 * 60 * 1000;
+  }).length;
+
+  async function simulatePing() {
+    if (!selected) return;
+    const current = locationFor(selected);
+    const nextLat = Number(current.lat || 23.03) + 0.004;
+    const nextLng = Number(current.lng || 72.56) + 0.006;
+    await mutate(
+      () => api.patch(`/api/vehicles/${selected.id}/location`, {
+        lat: nextLat,
+        lng: nextLng,
+        speedKph: selected.status === "Retired" ? 0 : 38,
+        heading: "GPS Tracker Ping",
+        zone: "Live Tracker",
+        accuracyM: 11,
+        trackerId: selected.trackerId,
+        batteryPct: Math.max(12, Number(current.batteryPct || 96) - 1),
+        ignition: selected.status !== "Retired"
+      }),
+      `Tracker ping received for ${selected.reg}.`
+    );
+  }
+
+  return (
+    <>
+      <div className="toolbar">
+        <div>
+          <p className="eyebrow">Geo Tracker</p>
+          <h2>Track by vehicle number</h2>
+        </div>
+        <div className="tracking-search">
+          <input value={vehicleNumber} onChange={(event) => setVehicleNumber(event.target.value)} placeholder="GJ01AB9871" />
+          <button className="secondary-action" type="button" onClick={simulatePing} disabled={!selected}>Simulate Ping</button>
+        </div>
+      </div>
+
+      <div className="kpi-grid">
+        <Kpi label="Tracked Vehicles" value={trackedVehicles.length} hint="geo trackers registered" />
+        <Kpi label="Moving Now" value={moving} hint="speed above zero" tone="green" />
+        <Kpi label="Stale Signals" value={stale} hint="older than 30 minutes" tone="amber" />
+        <Kpi label="Selected Vehicle" value={selected?.reg || "-"} hint={selected?.trackerId || "No tracker"} tone="violet" />
+      </div>
+
+      <div className="tracking-layout">
+        <section className="tracking-map panel">
+          <div className="map-hud">
+            <span>Fleet Grid</span>
+            <strong>{selected?.reg || "No match"}</strong>
+          </div>
+          <svg className="map-base" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+            <rect className="map-zone zone-depot" x="12" y="58" width="24" height="18" rx="3" />
+            <rect className="map-zone zone-service" x="40" y="70" width="22" height="14" rx="3" />
+            <rect className="map-zone zone-north" x="58" y="13" width="25" height="16" rx="3" />
+            <path className="road road-ring" d="M12 76 C26 54, 39 45, 52 38 S78 26, 91 14" />
+            <path className="road road-primary" d="M10 50 C25 48, 38 51, 51 48 S74 38, 92 40" />
+            <path className="road road-primary" d="M50 8 C47 23, 50 36, 53 50 S56 76, 51 92" />
+            <path className="road road-secondary" d="M18 23 C30 33, 40 40, 52 49 S70 61, 83 76" />
+            <path className="road road-secondary" d="M9 83 C24 82, 38 76, 52 70 S78 59, 92 58" />
+            <circle className="hub-dot" cx="24" cy="67" r="2.4" />
+            <circle className="hub-dot" cx="51" cy="77" r="2.4" />
+            <circle className="hub-dot" cx="70" cy="21" r="2.4" />
+          </svg>
+          <div className="map-label north">North Hub</div>
+          <div className="map-label depot">Main Depot</div>
+          <div className="map-label workshop">Service Bay</div>
+          <svg className="map-trails" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+            {mapVehicles.map((vehicle) => {
+              const location = locationFor(vehicle);
+              const points = (location.trail || []).map((point) => `${point.x},${point.y}`).join(" ");
+              return points ? <polyline key={vehicle.id} className={selected?.id === vehicle.id ? "selected-trail" : ""} points={points} /> : null;
+            })}
+            {selectedTrailPoints && <polyline className="active-trail" points={selectedTrailPoints} />}
+          </svg>
+          {mapVehicles.map((vehicle) => {
+            const location = locationFor(vehicle);
+            const isSelected = selected?.id === vehicle.id;
+            return (
+              <button
+                key={vehicle.id}
+                className={`map-pin ${statusClass(vehicle.status)} ${isSelected ? "selected" : ""}`}
+                style={{ left: `${location.x}%`, top: `${location.y}%` }}
+                type="button"
+                onClick={() => setVehicleNumber(vehicle.reg)}
+                title={`${vehicle.reg} ${Math.round(Number(location.speedKph || 0))} km/h`}
+              >
+                <span>{vehicle.reg}</span>
+              </button>
+            );
+          })}
+          {!mapVehicles.length && <div className="map-empty">No vehicle found for this number.</div>}
+          <div className="map-legend" aria-hidden="true">
+            <span><i className="moving"></i>Moving</span>
+            <span><i className="idle"></i>Idle</span>
+            <span><i className="service"></i>Service</span>
+          </div>
+        </section>
+
+        <section className="panel tracking-detail">
+          <div className="panel-head">
+            <div>
+              <h3>{selected?.reg || "No vehicle found"}</h3>
+              <p>{selected?.model || "Try another registration number"}</p>
+            </div>
+            {selected && <Status value={selected.status} />}
+          </div>
+          {selected && (
+            <>
+              <div className="tracker-plate">
+                <strong>{Math.round(Number(selectedLocation.speedKph || 0))}</strong>
+                <span>km/h</span>
+              </div>
+              <div className="telemetry-grid">
+                <div><span>Tracker ID</span><strong>{selected.trackerId || selectedLocation.trackerId || "-"}</strong></div>
+                <div><span>Last ping</span><strong>{formatPing(selectedLocation.updatedAt)}</strong></div>
+                <div><span>Latitude</span><strong>{Number(selectedLocation.lat || 0).toFixed(5)}</strong></div>
+                <div><span>Longitude</span><strong>{Number(selectedLocation.lng || 0).toFixed(5)}</strong></div>
+                <div><span>Heading</span><strong>{selectedLocation.heading}</strong></div>
+                <div><span>Zone</span><strong>{selectedLocation.zone}</strong></div>
+                <div><span>Accuracy</span><strong>{Math.round(Number(selectedLocation.accuracyM || 0))} m</strong></div>
+                <div><span>Battery</span><strong>{selectedLocation.batteryPct ?? "-"}%</strong></div>
+              </div>
+              <div className="tracking-list">
+                {visibleVehicles.map((vehicle) => {
+                  const location = locationFor(vehicle);
+                  return (
+                    <button key={vehicle.id} className={selected.id === vehicle.id ? "active" : ""} type="button" onClick={() => setVehicleNumber(vehicle.reg)}>
+                      <span>{vehicle.reg}</span>
+                      <strong>{Math.round(Number(location.speedKph || 0))} km/h</strong>
+                      <small>{formatPing(location.updatedAt)}</small>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </section>
+      </div>
+    </>
+  );
+}
+
 function Dashboard({ data }) {
-  const { analytics, vehicles, drivers, trips } = data;
+  const { analytics, vehicles, drivers, supportTickets = [], trips } = data;
   const recentTrips = trips.slice(0, 5);
   const availableVehicles = vehicles.filter((v) => v.status === "Available").length;
   const blockedVehicles = vehicles.filter((v) => ["In Shop", "Retired"].includes(v.status)).length;
   const suspendedDrivers = drivers.filter((d) => d.status === "Suspended" || d.licenseStatus !== "Valid").length;
+  const openDriverIssues = supportTickets.filter((ticket) => ticket.status !== "Resolved").length;
   return (
     <>
       <section className="mission-banner">
         <div>
-          <p className="eyebrow">Atlas Live Ledger</p>
-          <h2>Every fleet decision backed by persistent operational data.</h2>
-          <p>Dispatch locks assets, maintenance removes vehicles from assignment, finance events update reports, and every change writes through the API to MongoDB Atlas.</p>
+          <p className="eyebrow">Live Operations Ledger</p>
+          <h2>Every fleet decision backed by real-time command signals.</h2>
+          <p>Dispatch locks assets, maintenance removes vehicles from assignment, finance events update reports, and tracker pings keep the control room current.</p>
         </div>
         <div className="mission-orbit" aria-hidden="true">
           <span></span><span></span><span></span><span></span>
@@ -329,6 +568,11 @@ function Dashboard({ data }) {
           <span>Driver Risk</span>
           <strong>{suspendedDrivers}</strong>
           <p>Suspended or non-valid licenses guarded by RBAC rules.</p>
+        </article>
+        <article>
+          <span>Driver Issues</span>
+          <strong>{openDriverIssues}</strong>
+          <p>Open requests waiting for admin office action.</p>
         </article>
       </section>
       <div className="grid-hero">
@@ -372,7 +616,7 @@ function Dashboard({ data }) {
 }
 
 function Fleet({ data, query, mutate, openModal }) {
-  const rows = filterRows(data.vehicles, query, ["reg", "model", "type", "region", "status"]);
+  const rows = filterRows(data.vehicles, query, ["reg", "model", "trackerId", "type", "region", "status"]);
   return (
     <>
       <div className="toolbar">
@@ -383,10 +627,11 @@ function Fleet({ data, query, mutate, openModal }) {
         <button className="secondary-action" type="button" onClick={() => openModal(vehicleModal(null, mutate))}>Add Vehicle</button>
       </div>
       <section className="panel">
-        <Table headers={["Reg No", "Model", "Type", "Capacity", "Odometer", "Acquisition", "Region", "Status", "Actions"]} rows={rows.map((vehicle) => (
+        <Table headers={["Reg No", "Model", "Tracker", "Type", "Capacity", "Odometer", "Acquisition", "Region", "Status", "Actions"]} rows={rows.map((vehicle) => (
           <tr key={vehicle.id}>
             <td>{vehicle.reg}</td>
             <td><strong>{vehicle.model}</strong></td>
+            <td>{vehicle.trackerId || "-"}</td>
             <td>{vehicle.type}</td>
             <td>{vehicle.capacityKg} kg</td>
             <td>{vehicle.odometer.toLocaleString("en-IN")}</td>
@@ -441,6 +686,106 @@ function Drivers({ data, query, mutate, openModal }) {
           </tr>
         ))} />
       </section>
+    </>
+  );
+}
+
+function SupportDesk({ data, query, mutate }) {
+  const tickets = data.supportTickets || [];
+  const activeTickets = tickets.filter((ticket) => ticket.status !== "Resolved");
+  const urgentTickets = activeTickets.filter((ticket) => ticket.priority === "Urgent");
+  const reviewTickets = tickets.filter((ticket) => ticket.status === "In Review");
+  const resolvedTickets = tickets.filter((ticket) => ticket.status === "Resolved");
+  const rows = filterRows(tickets, query, ["ticketCode", "driverName", "vehicleReg", "vehicleModel", "category", "priority", "status", "message"]);
+  const latestTickets = [...rows].sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+  const categories = [...new Set(tickets.map((ticket) => ticket.category))];
+
+  function progressTicket(ticket, status) {
+    return mutate(
+      () => api.patch(`/api/support-tickets/${ticket.id}`, { status, officeNote: status === "Resolved" ? "Issue resolved by admin office." : "Admin office is reviewing this issue." }),
+      status === "Resolved" ? `${ticket.ticketCode} resolved.` : `${ticket.ticketCode} moved to review.`
+    );
+  }
+
+  return (
+    <>
+      <div className="toolbar">
+        <div>
+          <p className="eyebrow">Driver Help Desk</p>
+          <h2>Query and issue status board</h2>
+        </div>
+      </div>
+
+      <div className="kpi-grid">
+        <Kpi label="Open Issues" value={activeTickets.length} hint="waiting for office action" tone="amber" />
+        <Kpi label="Urgent Issues" value={urgentTickets.length} hint="needs fast response" tone="violet" />
+        <Kpi label="In Review" value={reviewTickets.length} hint="office is working now" tone="green" />
+        <Kpi label="Resolved" value={resolvedTickets.length} hint="closed driver queries" />
+      </div>
+
+      <div className="support-layout">
+        <section className="panel support-queue">
+          <div className="panel-head">
+            <div>
+              <h3>Support Queue</h3>
+              <p>Issues received by call, radio, WhatsApp, or office message.</p>
+            </div>
+          </div>
+          <div className="support-ticket-list">
+            {latestTickets.length ? latestTickets.map((ticket) => (
+              <article className={`support-ticket ${statusClass(ticket.priority)}`} key={ticket.id}>
+                <div className="support-ticket-head">
+                  <div>
+                    <strong>{ticket.ticketCode}</strong>
+                    <span>{ticket.driverName} / {ticket.vehicleReg}</span>
+                  </div>
+                  <Status value={ticket.status} />
+                </div>
+                <p>{ticket.message}</p>
+                <div className="support-meta">
+                  <span>{ticket.category}</span>
+                  <span>{ticket.priority}</span>
+                  <span>{ticket.channel}</span>
+                  <span>{formatPing(ticket.updatedAt || ticket.createdAt)}</span>
+                </div>
+                <div className="support-note">{ticket.officeNote || "Waiting for office note."}</div>
+                <div className="inline-actions">
+                  <button className="mini-action" disabled={ticket.status === "In Review" || ticket.status === "Resolved"} onClick={() => progressTicket(ticket, "In Review")} type="button">Review</button>
+                  <button className="mini-action" disabled={ticket.status === "Resolved"} onClick={() => progressTicket(ticket, "Resolved")} type="button">Resolve</button>
+                </div>
+              </article>
+            )) : <div className="empty-state">No support issues found.</div>}
+          </div>
+        </section>
+
+        <section className="panel support-status-panel">
+          <div className="panel-head">
+            <div>
+              <h3>Office Channels</h3>
+              <p>Driver contact methods tracked outside the app.</p>
+            </div>
+          </div>
+          <div className="support-lanes">
+            <article>
+              <span>Phone / WhatsApp</span>
+              <strong>{tickets.filter((ticket) => ["Phone", "WhatsApp"].includes(ticket.channel)).length}</strong>
+              <p>Calls and messages received by the admin office.</p>
+            </article>
+            <article>
+              <span>Radio / Office</span>
+              <strong>{tickets.filter((ticket) => ["Radio", "App"].includes(ticket.channel)).length}</strong>
+              <p>Operational queries logged from internal channels.</p>
+            </article>
+            {categories.map((category) => (
+              <article key={category}>
+                <span>{category}</span>
+                <strong>{tickets.filter((ticket) => ticket.category === category).length}</strong>
+                <p>{activeTickets.filter((ticket) => ticket.category === category).length} active right now.</p>
+              </article>
+            ))}
+          </div>
+        </section>
+      </div>
     </>
   );
 }
@@ -658,6 +1003,30 @@ function Finance({ data, mutate }) {
 function Analytics({ data }) {
   const { analytics } = data;
   const chartValues = [38, 54, 49, 68, 61, 78, 72];
+  const [exporting, setExporting] = useState(false);
+  const [exportMessage, setExportMessage] = useState("");
+
+  async function exportCsv() {
+    setExporting(true);
+    setExportMessage("");
+    try {
+      const response = await api.raw("/api/reports.csv", { headers: { accept: "text/csv" } });
+      const blob = await response.blob();
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "transitops-report.csv";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (error) {
+      setExportMessage(error.message);
+    } finally {
+      setExporting(false);
+    }
+  }
+
   return (
     <>
       <div className="toolbar">
@@ -665,8 +1034,9 @@ function Analytics({ data }) {
           <p className="eyebrow">Reports</p>
           <h2>Operational intelligence</h2>
         </div>
-        <a className="secondary-action" href="/api/reports.csv">Export CSV</a>
+        <button className="secondary-action" type="button" onClick={exportCsv}>{exporting ? "Preparing" : "Export CSV"}</button>
       </div>
+      {exportMessage && <div className="notice inline-notice">{exportMessage}</div>}
       <div className="kpi-grid">
         <Kpi label="Fuel Efficiency" value={`${analytics.fuelEfficiency} km/l`} hint="distance divided by fuel" />
         <Kpi label="Fleet Utilization" value={`${analytics.fleetUtilization}%`} hint="active over usable fleet" tone="green" />
@@ -693,24 +1063,24 @@ function Analytics({ data }) {
 
 function Settings({ data }) {
   const matrix = [
-    ["Fleet Manager", "Manage", "View", "View", "Manage", "View", "Admin"],
-    ["Dispatcher", "View", "-", "Manage", "-", "View", "-"],
-    ["Safety Officer", "-", "Manage", "View", "-", "View", "-"],
-    ["Financial Analyst", "View", "-", "-", "Manage", "Manage", "-"]
+    ["Fleet Manager", "Manage", "View", "Manage", "View", "Manage", "View", "Admin"],
+    ["Dispatcher", "View", "-", "Manage", "Manage", "-", "View", "-"],
+    ["Safety Officer", "-", "Manage", "View", "View", "-", "View", "-"],
+    ["Financial Analyst", "View", "-", "-", "-", "Manage", "Manage", "-"]
   ];
   return (
     <div className="grid-hero">
       <section className="panel">
-        <div className="panel-head"><div><h3>Platform Settings</h3><p>Current workspace and data source.</p></div></div>
+        <div className="panel-head"><div><h3>Platform Settings</h3><p>Current workspace configuration.</p></div></div>
         <div className="summary-strip">
           <div><strong>{data.settings.depot}</strong><span>Depot</span></div>
           <div><strong>{data.settings.currency}</strong><span>Currency</span></div>
-          <div><strong>{data.meta.mode}</strong><span>Storage mode</span></div>
+          <div><strong>Live Sync</strong><span>System status</span></div>
         </div>
       </section>
       <section className="panel">
         <div className="panel-head"><div><h3>RBAC Matrix</h3><p>Role-based permissions used by the application.</p></div></div>
-        <Table headers={["Role", "Fleet", "Drivers", "Trips", "Finance", "Analytics", "Settings"]} rows={matrix.map((row) => (
+        <Table headers={["Role", "Fleet", "Drivers", "Support", "Trips", "Finance", "Analytics", "Settings"]} rows={matrix.map((row) => (
           <tr key={row[0]}>{row.map((cell) => <td key={cell}>{cell}</td>)}</tr>
         ))} />
       </section>
@@ -729,13 +1099,14 @@ function Bar({ label, value, tone }) {
 }
 
 function vehicleModal(vehicle, mutate) {
-  const values = vehicle || { reg: "", model: "", type: "Van", capacityKg: 500, odometer: 0, acquisitionCost: 0, region: "West", status: "Available" };
+  const values = vehicle || { reg: "", model: "", trackerId: "", type: "Van", capacityKg: 500, odometer: 0, acquisitionCost: 0, region: "West", status: "Available" };
   return {
     title: vehicle ? "Edit Vehicle" : "Add Vehicle",
     values,
     fields: [
       ["reg", "Registration No."],
       ["model", "Vehicle Model"],
+      ["trackerId", "Geo Tracker ID"],
       ["type", "Type", "select", ["Van", "Truck", "Auto"]],
       ["capacityKg", "Capacity (kg)", "number"],
       ["odometer", "Odometer", "number"],

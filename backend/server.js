@@ -20,11 +20,13 @@ const ADMIN_ROLES = (process.env.ADMIN_ROLES || "Fleet Manager,Dispatcher,Safety
   .filter(Boolean);
 const AUTH_TOKEN_SECRET = process.env.AUTH_TOKEN_SECRET || "";
 const AUTH_TOKEN_TTL_HOURS = Number(process.env.AUTH_TOKEN_TTL_HOURS || 8);
+const TRACKER_INGEST_KEY = process.env.TRACKER_INGEST_KEY || "";
 
 const collections = [
   "users",
   "vehicles",
   "drivers",
+  "supportTickets",
   "trips",
   "maintenanceLogs",
   "fuelLogs",
@@ -45,6 +47,10 @@ const seed = {
     { id: "drv-zohra", name: "Zohra", license: "DL-GJ010", category: "HMV", expiry: "2026-09-01", contact: "+91 98000xxxxx", safetyScore: 72, licenseStatus: "Suspended", status: "Suspended" },
     { id: "drv-priya", name: "Priya", license: "DL-PB051", category: "LMV", expiry: "2027-09-01", contact: "+91 97600xxxxx", safetyScore: 89, licenseStatus: "Valid", status: "On Trip" },
     { id: "drv-suresh", name: "Suresh", license: "DL-AD095", category: "HMV", expiry: "2029-09-01", contact: "+91 97900xxxxx", safetyScore: 91, licenseStatus: "Valid", status: "Off Duty" }
+  ],
+  supportTickets: [
+    { id: "sup-001", ticketCode: "SUP001", driverId: "drv-priya", driverName: "Priya", vehicleId: "veh-truck-12", vehicleReg: "GJ01AB9871", vehicleModel: "TRUCK-12", category: "Route Delay", priority: "Urgent", channel: "Phone", contact: "+91 97600xxxxx", message: "Traffic hold near ring road corridor, requesting updated ETA support.", status: "Open", officeNote: "Dispatch desk monitoring route.", createdAt: "2026-07-12T09:35:00.000Z", updatedAt: "2026-07-12T09:35:00.000Z" },
+    { id: "sup-002", ticketCode: "SUP002", driverId: "drv-ajay", driverName: "Ajay", vehicleId: "veh-van-05", vehicleReg: "GJ01AB2345", vehicleModel: "VAN-05", category: "Document Query", priority: "Normal", channel: "App", contact: "+91 98500xxxxx", message: "Need office confirmation for delivery slip before next pickup.", status: "In Review", officeNote: "Admin office checking manifest.", createdAt: "2026-07-12T08:50:00.000Z", updatedAt: "2026-07-12T09:10:00.000Z" }
   ],
   trips: [
     { id: "trip-001", code: "TR001", vehicleId: "veh-truck-12", vehicleModel: "TRUCK-12", driverId: "drv-priya", driverName: "Priya", source: "Godownpur Depot", destination: "Ambedhalli Hub", cargoKg: 2200, distanceKm: 45, status: "Dispatched", eta: "45 min", createdAt: "2026-07-12T08:30:00.000Z" },
@@ -67,6 +73,78 @@ const seed = {
   settings: [
     { id: "settings", depot: "Godownpur Depot 40N", currency: "INR", dateFormat: "dd/mm/yyyy" }
   ]
+};
+
+const defaultTrackerIds = {
+  "veh-van-05": "TRK-GJ01AB2345",
+  "veh-truck-12": "TRK-GJ01AB9871",
+  "veh-auto-09": "TRK-GJ01AR8040",
+  "veh-van-04": "TRK-GJ01AB0097"
+};
+
+const coordinateBounds = {
+  minLat: 22.94,
+  maxLat: 23.12,
+  minLng: 72.46,
+  maxLng: 72.68
+};
+
+const defaultTracking = {
+  "veh-van-05": {
+    lat: 23.0374,
+    lng: 72.5488,
+    x: 28,
+    y: 62,
+    speedKph: 0,
+    heading: "Depot Standby",
+    zone: "Godownpur Depot",
+    accuracyM: 18,
+    updatedAt: "2026-07-12T09:18:00.000Z",
+    trail: [{ x: 18, y: 72 }, { x: 22, y: 68 }, { x: 28, y: 62 }]
+  },
+  "veh-truck-12": {
+    lat: 23.0642,
+    lng: 72.6224,
+    x: 67,
+    y: 34,
+    speedKph: 46,
+    heading: "Ambedhalli Hub",
+    zone: "Ring Road Corridor",
+    accuracyM: 12,
+    updatedAt: "2026-07-12T09:24:00.000Z",
+    trail: [{ x: 30, y: 68 }, { x: 42, y: 58 }, { x: 54, y: 46 }, { x: 67, y: 34 }]
+  },
+  "veh-auto-09": {
+    lat: 23.0118,
+    lng: 72.5844,
+    x: 48,
+    y: 76,
+    speedKph: 0,
+    heading: "Service Bay",
+    zone: "Central Workshop",
+    accuracyM: 22,
+    updatedAt: "2026-07-12T08:55:00.000Z",
+    trail: [{ x: 43, y: 70 }, { x: 46, y: 73 }, { x: 48, y: 76 }]
+  },
+  "veh-van-04": {
+    lat: 22.9829,
+    lng: 72.5047,
+    x: 16,
+    y: 86,
+    speedKph: 0,
+    heading: "Retired Yard",
+    zone: "South Yard",
+    accuracyM: 30,
+    updatedAt: "2026-07-11T16:10:00.000Z",
+    trail: [{ x: 16, y: 86 }]
+  }
+};
+
+const regionTracking = {
+  West: { lat: 23.0374, lng: 72.5488, x: 28, y: 62, zone: "West Depot" },
+  North: { lat: 23.0841, lng: 72.5968, x: 60, y: 26, zone: "North Gate" },
+  Central: { lat: 23.0118, lng: 72.5844, x: 48, y: 76, zone: "Central Workshop" },
+  South: { lat: 22.9829, lng: 72.5047, x: 16, y: 86, zone: "South Yard" }
 };
 
 function hashPassword(password, salt = crypto.randomBytes(16).toString("hex")) {
@@ -121,6 +199,130 @@ function sanitizeUser(user) {
   return safe;
 }
 
+function toNumber(value, fallback = 0) {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : fallback;
+}
+
+function clamp(value, min, max) {
+  return Math.min(Math.max(value, min), max);
+}
+
+function normalizeRegistration(value) {
+  return String(value || "").replace(/[\s-]/g, "").toUpperCase();
+}
+
+function pointFromCoordinates(lat, lng, fallback) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return fallback;
+  const x = ((lng - coordinateBounds.minLng) / (coordinateBounds.maxLng - coordinateBounds.minLng)) * 100;
+  const y = 100 - ((lat - coordinateBounds.minLat) / (coordinateBounds.maxLat - coordinateBounds.minLat)) * 100;
+  return {
+    x: clamp(x, 4, 96),
+    y: clamp(y, 6, 94)
+  };
+}
+
+function secureEquals(left, right) {
+  if (!left || !right) return false;
+  const leftBuffer = Buffer.from(String(left));
+  const rightBuffer = Buffer.from(String(right));
+  return leftBuffer.length === rightBuffer.length && crypto.timingSafeEqual(leftBuffer, rightBuffer);
+}
+
+function trackingFallback(vehicle, index = 0) {
+  const region = regionTracking[vehicle.region] || regionTracking.West;
+  const offset = index * 4;
+  return {
+    lat: region.lat,
+    lng: region.lng,
+    x: clamp(region.x + offset, 8, 92),
+    y: clamp(region.y - offset, 12, 90),
+    speedKph: vehicle.status === "On Trip" ? 38 : 0,
+    heading: vehicle.status === "On Trip" ? "Active Route" : `${region.zone} Standby`,
+    zone: region.zone,
+    accuracyM: 20,
+    updatedAt: new Date().toISOString(),
+    trail: [{ x: clamp(region.x + offset, 8, 92), y: clamp(region.y - offset, 12, 90) }]
+  };
+}
+
+function normalizeLocation(location, vehicle = {}, index = 0) {
+  const base = defaultTracking[vehicle.id] || trackingFallback(vehicle, index);
+  const source = location || base;
+  const lat = toNumber(source.lat, base.lat);
+  const lng = toNumber(source.lng, base.lng);
+  const point = pointFromCoordinates(lat, lng, { x: base.x, y: base.y });
+  const x = clamp(toNumber(source.x, point.x), 4, 96);
+  const y = clamp(toNumber(source.y, point.y), 6, 94);
+  const trail = Array.isArray(source.trail) && source.trail.length
+    ? source.trail.slice(-10).map((point) => ({
+      x: clamp(toNumber(point.x, x), 4, 96),
+      y: clamp(toNumber(point.y, y), 6, 94),
+      at: point.at || source.updatedAt || new Date().toISOString()
+    }))
+    : base.trail.map((point) => ({ ...point, at: source.updatedAt || base.updatedAt }));
+
+  return {
+    lat,
+    lng,
+    x,
+    y,
+    speedKph: Math.max(0, toNumber(source.speedKph, base.speedKph)),
+    heading: String(source.heading || base.heading),
+    zone: String(source.zone || base.zone),
+    accuracyM: Math.max(1, toNumber(source.accuracyM, base.accuracyM)),
+    trackerId: source.trackerId || vehicle.trackerId || defaultTrackerIds[vehicle.id] || "",
+    batteryPct: source.batteryPct !== undefined ? clamp(toNumber(source.batteryPct, 100), 0, 100) : undefined,
+    ignition: source.ignition === undefined ? undefined : Boolean(source.ignition),
+    source: source.source || "seed",
+    updatedAt: source.updatedAt || base.updatedAt || new Date().toISOString(),
+    trail
+  };
+}
+
+function buildLocationUpdate(vehicle, body) {
+  const current = normalizeLocation(vehicle.location, vehicle);
+  const updatedAt = new Date().toISOString();
+  const lat = toNumber(body.lat, current.lat);
+  const lng = toNumber(body.lng, current.lng);
+  const point = pointFromCoordinates(lat, lng, { x: current.x, y: current.y });
+  const x = clamp(toNumber(body.x, point.x), 4, 96);
+  const y = clamp(toNumber(body.y, point.y), 6, 94);
+  const next = {
+    ...current,
+    lat,
+    lng,
+    x,
+    y,
+    speedKph: Math.max(0, toNumber(body.speedKph, current.speedKph)),
+    heading: String(body.heading || current.heading),
+    zone: String(body.zone || current.zone),
+    accuracyM: Math.max(1, toNumber(body.accuracyM, current.accuracyM)),
+    trackerId: body.trackerId || body.deviceId || current.trackerId || vehicle.trackerId || "",
+    batteryPct: body.batteryPct !== undefined ? clamp(toNumber(body.batteryPct, current.batteryPct || 100), 0, 100) : current.batteryPct,
+    ignition: body.ignition === undefined ? current.ignition : Boolean(body.ignition),
+    source: body.source || "geo-tracker",
+    updatedAt
+  };
+  next.trail = [...current.trail, { x, y, at: updatedAt }].slice(-10);
+  return next;
+}
+
+function buildTrackerPayload(body) {
+  return {
+    lat: body.lat,
+    lng: body.lng,
+    speedKph: body.speedKph ?? body.speed ?? body.speed_kph,
+    heading: body.heading ?? body.course ?? body.direction,
+    zone: body.zone || "GPS Telemetry",
+    accuracyM: body.accuracyM ?? body.accuracy ?? body.hdop,
+    trackerId: body.trackerId || body.deviceId || body.imei,
+    batteryPct: body.batteryPct ?? body.battery,
+    ignition: body.ignition,
+    source: "geo-tracker"
+  };
+}
+
 class MongoStore {
   constructor(uri) {
     this.mode = "mongodb-atlas";
@@ -135,13 +337,33 @@ class MongoStore {
     await this.client.connect();
     await this.collection("vehicles").createIndex({ reg: 1 }, { unique: true });
     await this.collection("drivers").createIndex({ license: 1 }, { unique: true });
+    await this.collection("supportTickets").createIndex({ ticketCode: 1 }, { unique: true });
+    await this.collection("supportTickets").createIndex({ status: 1, priority: 1, createdAt: -1 });
     await this.collection("users").createIndex({ email: 1 }, { unique: true });
     for (const name of collections) {
       const count = await this.collection(name).countDocuments();
       if (count === 0 && seed[name]?.length) await this.collection(name).insertMany(seed[name]);
     }
+    await this.ensureVehicleTracking();
     await this.collection("users").updateMany({ password: { $exists: true } }, { $unset: { password: "" } });
     await this.ensureAdminUser();
+  }
+
+  async ensureVehicleTracking() {
+    const vehicles = await this.collection("vehicles").find({}).toArray();
+    await Promise.all(vehicles.map((vehicle, index) => {
+      const trackerId = vehicle.trackerId || defaultTrackerIds[vehicle.id] || `TRK-${normalizeRegistration(vehicle.reg)}`;
+      if (vehicle.location?.x !== undefined && vehicle.location?.y !== undefined && vehicle.trackerId) return null;
+      return this.collection("vehicles").updateOne(
+        { id: vehicle.id },
+        {
+          $set: {
+            trackerId,
+            location: normalizeLocation(vehicle.location, { ...vehicle, trackerId }, index)
+          }
+        }
+      );
+    }));
   }
 
   async ensureAdminUser() {
@@ -173,14 +395,23 @@ class MongoStore {
   async find(name, id) {
     return this.collection(name).findOne({ id }, { projection: { _id: 0 } });
   }
+  async findVehicleByRegistration(vehicleNumber) {
+    const normalized = normalizeRegistration(vehicleNumber);
+    const vehicles = await this.all("vehicles");
+    return vehicles.find((vehicle) => normalizeRegistration(vehicle.reg) === normalized);
+  }
   async insert(name, doc) {
     const next = { ...doc, id: doc.id || crypto.randomUUID() };
+    if (name === "vehicles" && !next.trackerId) next.trackerId = `TRK-${normalizeRegistration(next.reg || next.id)}`;
+    if (name === "vehicles") next.location = normalizeLocation(next.location, next);
     await this.collection(name).insertOne(next);
     delete next._id;
     return next;
   }
   async update(name, id, patch) {
-    await this.collection(name).updateOne({ id }, { $set: { ...patch, id } });
+    const nextPatch = { ...patch, id };
+    if (name === "vehicles" && patch.location) nextPatch.location = normalizeLocation(patch.location, { ...patch, id });
+    await this.collection(name).updateOne({ id }, { $set: nextPatch });
     return this.find(name, id);
   }
 }
@@ -194,7 +425,7 @@ app.use((req, res, next) => {
     res.setHeader("access-control-allow-origin", origin);
     res.setHeader("vary", "Origin");
   }
-  res.setHeader("access-control-allow-headers", "content-type, authorization");
+  res.setHeader("access-control-allow-headers", "content-type, authorization, x-tracker-key");
   res.setHeader("access-control-allow-methods", "GET,POST,PUT,PATCH,OPTIONS");
   if (req.method === "OPTIONS") return res.sendStatus(204);
   return next();
@@ -218,9 +449,10 @@ function statusCounts(items) {
 }
 
 async function bootstrap() {
-  const [vehicles, drivers, trips, maintenanceLogs, fuelLogs, expenses, settings] = await Promise.all([
+  const [vehicles, drivers, supportTickets, trips, maintenanceLogs, fuelLogs, expenses, settings] = await Promise.all([
     store.all("vehicles"),
     store.all("drivers"),
+    store.all("supportTickets"),
     store.all("trips"),
     store.all("maintenanceLogs"),
     store.all("fuelLogs"),
@@ -231,16 +463,17 @@ async function bootstrap() {
     meta: { mode: store.mode, database: DB_NAME, persistent: true },
     vehicles,
     drivers,
+    supportTickets: supportTickets.sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || ""))),
     trips,
     maintenanceLogs,
     fuelLogs,
     expenses,
     settings: settings[0] || seed.settings[0],
-    analytics: buildAnalytics({ vehicles, drivers, trips, maintenanceLogs, fuelLogs, expenses })
+    analytics: buildAnalytics({ vehicles, drivers, supportTickets, trips, maintenanceLogs, fuelLogs, expenses })
   };
 }
 
-function buildAnalytics({ vehicles, drivers, trips, maintenanceLogs, fuelLogs, expenses }) {
+function buildAnalytics({ vehicles, drivers, supportTickets = [], trips, maintenanceLogs, fuelLogs, expenses }) {
   const fuelCost = fuelLogs.reduce((sum, log) => sum + Number(log.cost || 0), 0);
   const maintenanceCost = maintenanceLogs.reduce((sum, log) => sum + Number(log.cost || 0), 0);
   const expenseCost = expenses.reduce((sum, item) => sum + Number(item.amount || 0), 0);
@@ -255,6 +488,8 @@ function buildAnalytics({ vehicles, drivers, trips, maintenanceLogs, fuelLogs, e
     driverStatus: statusCounts(drivers),
     activeTrips: trips.filter((trip) => trip.status === "Dispatched").length,
     pendingTrips: trips.filter((trip) => trip.status === "Draft").length,
+    openSupportTickets: supportTickets.filter((ticket) => ticket.status !== "Resolved").length,
+    urgentSupportTickets: supportTickets.filter((ticket) => ticket.status !== "Resolved" && ticket.priority === "Urgent").length,
     driversOnDuty: drivers.filter((driver) => driver.status === "Available" || driver.status === "On Trip").length,
     fleetUtilization: Math.round((activeVehicles / usableVehicles) * 100),
     fuelEfficiency: fuelLitres ? Number((fuelDistance / fuelLitres).toFixed(1)) : 0,
@@ -285,6 +520,12 @@ function requireAuth(req, res, next) {
   return next();
 }
 
+function requireTrackerKey(req, res, next) {
+  if (!TRACKER_INGEST_KEY) return res.status(503).json({ error: "Tracker ingest is not configured." });
+  if (!secureEquals(req.get("x-tracker-key"), TRACKER_INGEST_KEY)) return res.status(401).json({ error: "Invalid tracker key." });
+  return next();
+}
+
 app.get("/api/health", asyncHandler(async (req, res) => {
   res.json({ ok: true, mode: store.mode, database: DB_NAME, persistent: true });
 }));
@@ -295,6 +536,32 @@ app.post("/api/auth/login", asyncHandler(async (req, res) => {
   const user = await store.findUserByEmail(email);
   if (!user || !verifyPassword(password, user) || !user.roles.includes(role)) return res.status(401).json({ error: "Invalid credentials or role access." });
   res.json({ user: { id: user.id, name: user.name, email: user.email, role }, token: issueToken(user, role) });
+}));
+
+app.post("/api/tracker/telemetry", requireTrackerKey, asyncHandler(async (req, res) => {
+  const vehicleNumber = req.body.vehicleNumber || req.body.reg || req.body.registrationNumber;
+  if (!vehicleNumber) return res.status(400).json({ error: "vehicleNumber is required." });
+  requireBody(["lat", "lng"], req.body);
+
+  const vehicle = await store.findVehicleByRegistration(vehicleNumber);
+  if (!vehicle) return res.status(404).json({ error: "Vehicle registration number not found." });
+
+  const location = buildLocationUpdate(vehicle, buildTrackerPayload(req.body));
+  const updated = await store.update("vehicles", vehicle.id, {
+    trackerId: location.trackerId || vehicle.trackerId,
+    location
+  });
+
+  res.json({
+    accepted: true,
+    vehicle: {
+      id: updated.id,
+      reg: updated.reg,
+      model: updated.model,
+      trackerId: updated.trackerId,
+      location: updated.location
+    }
+  });
 }));
 
 app.use("/api", requireAuth);
@@ -329,6 +596,15 @@ app.patch("/api/vehicles/:id/status", asyncHandler(async (req, res) => {
   res.json(updated);
 }));
 
+app.patch("/api/vehicles/:id/location", asyncHandler(async (req, res) => {
+  const vehicle = await store.find("vehicles", req.params.id);
+  if (!vehicle) return res.status(404).json({ error: "Vehicle not found." });
+  const updated = await store.update("vehicles", req.params.id, {
+    location: buildLocationUpdate(vehicle, req.body)
+  });
+  res.json(updated);
+}));
+
 app.post("/api/drivers", async (req, res, next) => {
   try {
     requireBody(["name", "license", "category", "expiry"], req.body);
@@ -353,6 +629,25 @@ app.patch("/api/drivers/:id/status", asyncHandler(async (req, res) => {
   res.json(updated);
 }));
 
+app.patch("/api/support-tickets/:id", asyncHandler(async (req, res) => {
+  const existing = await store.find("supportTickets", req.params.id);
+  if (!existing) return res.status(404).json({ error: "Support ticket not found." });
+  const allowedStatuses = ["Open", "In Review", "Resolved"];
+  const allowedPriorities = ["Low", "Normal", "Urgent"];
+  const patch = { updatedAt: new Date().toISOString() };
+  if (req.body.status) {
+    if (!allowedStatuses.includes(req.body.status)) return res.status(400).json({ error: "Invalid ticket status." });
+    patch.status = req.body.status;
+  }
+  if (req.body.priority) {
+    if (!allowedPriorities.includes(req.body.priority)) return res.status(400).json({ error: "Invalid ticket priority." });
+    patch.priority = req.body.priority;
+  }
+  if (req.body.officeNote !== undefined) patch.officeNote = String(req.body.officeNote || "").trim();
+  const updated = await store.update("supportTickets", existing.id, patch);
+  res.json(updated);
+}));
+
 app.post("/api/trips/dispatch", async (req, res, next) => {
   try {
     requireBody(["source", "destination", "vehicleId", "driverId", "cargoKg", "distanceKm"], req.body);
@@ -363,7 +658,16 @@ app.post("/api/trips/dispatch", async (req, res, next) => {
     if (!driver || driver.status !== "Available" || driver.licenseStatus !== "Valid") return res.status(409).json({ error: "Driver is not available or license is blocked." });
     if (Number(req.body.cargoKg) > Number(vehicle.capacityKg)) return res.status(409).json({ error: "Cargo weight exceeds vehicle capacity." });
 
-    await store.update("vehicles", vehicle.id, { status: "On Trip" });
+    await store.update("vehicles", vehicle.id, {
+      status: "On Trip",
+      location: buildLocationUpdate(vehicle, {
+        x: toNumber(vehicle.location?.x, 28) + 10,
+        y: toNumber(vehicle.location?.y, 62) - 8,
+        speedKph: 42,
+        heading: req.body.destination,
+        zone: "Active Corridor"
+      })
+    });
     await store.update("drivers", driver.id, { status: "On Trip" });
     const trip = await store.insert("trips", {
       code: nextTripCode(trips),
@@ -387,7 +691,13 @@ async function closeTrip(id, status) {
   const trip = await store.find("trips", id);
   if (!trip) return null;
   const updated = await store.update("trips", id, { status, eta: status === "Completed" ? "-" : "Cancelled" });
-  if (trip.vehicleId) await store.update("vehicles", trip.vehicleId, { status: "Available" });
+  if (trip.vehicleId) {
+    const vehicle = await store.find("vehicles", trip.vehicleId);
+    await store.update("vehicles", trip.vehicleId, {
+      status: "Available",
+      ...(vehicle ? { location: buildLocationUpdate(vehicle, { speedKph: 0, heading: status === "Completed" ? trip.destination : "Route Cancelled" }) } : {})
+    });
+  }
   if (trip.driverId) await store.update("drivers", trip.driverId, { status: "Available" });
   return updated;
 }
@@ -451,7 +761,9 @@ app.get("/api/reports.csv", asyncHandler(async (req, res) => {
     ["Operational Cost", data.analytics.operationalCost],
     ["Vehicle ROI", `${data.analytics.roi}%`],
     ["Active Trips", data.analytics.activeTrips],
-    ["Pending Trips", data.analytics.pendingTrips]
+    ["Pending Trips", data.analytics.pendingTrips],
+    ["Open Driver Issues", data.analytics.openSupportTickets],
+    ["Urgent Driver Issues", data.analytics.urgentSupportTickets]
   ];
   res.setHeader("content-type", "text/csv");
   res.setHeader("content-disposition", "attachment; filename=transitops-report.csv");
